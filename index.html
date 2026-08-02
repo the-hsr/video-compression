@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>270GB → 1GB · How Video Compression Works — Sparrow On Tech</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0A0D14;
+  --card:#0F1420;
+  --card-2:#121826;
+  --line: rgba(255,255,255,0.08);
+  --line-cyan: rgba(0,240,255,0.25);
+  --cyan:#00F0FF;
+  --purple:#7000FF;
+  --text:#E9F1FB;
+  --muted:#7C8AA5;
+  --muted-2:#4C5872;
+  --green:#3DFFB0;
+  --red:#FF5C7A;
+  --r-frame: #00F0FF;
+  --p-frame: #7000FF;
+  --b-frame: #FF5C7A;
+  --ease:cubic-bezier(.22,.9,.32,1);
+}
+*{box-sizing:border-box; margin:0; padding:0;}
+html,body{height:100%;}
+body{
+  background:
+    radial-gradient(1200px 600px at 15% -10%, rgba(112,0,255,0.16), transparent 60%),
+    radial-gradient(1000px 500px at 105% 10%, rgba(0,240,255,0.10), transparent 55%),
+    var(--bg);
+  color:var(--text);
+  font-family:'Inter', sans-serif;
+  overflow:hidden;
+  height:100vh;
+  cursor:pointer;
+  -webkit-font-smoothing:antialiased;
+  user-select:none;
+}
+::selection{ background:var(--cyan); color:#001217; }
+h1,h2,h3, .display{ font-family:'Space Grotesk', sans-serif; letter-spacing:-0.01em; }
+.mono{ font-family:'JetBrains Mono', monospace; }
+input, button{ cursor:pointer; }
+
+/* faint scanline / grid texture */
+.bg-grid{
+  position:fixed; inset:0; pointer-events:none; z-index:0;
+  background-image:
+    linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
+  background-size: 42px 42px;
+  mask-image: radial-gradient(circle at 50% 40%, black 0%, transparent 75%);
+}
+
+/* brand mark — top right, matches Sparrow On Tech house style */
+.brand{
+  position:fixed; top:20px; right:28px; z-index:30;
+  font-family:'JetBrains Mono',monospace;
+  font-size:11.5px; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--text);
+  display:flex; align-items:center; gap:8px;
+  pointer-events:none;
+}
+.brand .dot{ width:6px; height:6px; border-radius:50%; background:var(--cyan); box-shadow:0 0 8px 2px var(--cyan); }
+
+/* ---------- SHELL ---------- */
+.app-shell{ position:relative; height:100vh; width:100vw; }
+
+.slide-viewport{
+  position:relative; z-index:2; height:100vh;
+  display:flex; align-items:center; justify-content:center;
+  padding: 66px 5vw 54px 5vw;
+}
+.slide{
+  position:absolute;
+  width:min(1180px, 92vw);
+  height: min(680px, calc(100vh - 120px));
+  display:flex; flex-direction:column;
+  opacity:0;
+  transform: translateY(20px) scale(0.98);
+  pointer-events:none;
+  transition: opacity 0.5s var(--ease), transform 0.5s var(--ease);
+}
+.slide.active{ opacity:1; transform: translateY(0) scale(1); pointer-events:auto; }
+.slide.exit-left{ transform: translateY(-16px) scale(0.98); }
+
+.eyebrow{
+  display:flex; align-items:center; gap:10px;
+  font-size:12px; letter-spacing:0.18em; text-transform:uppercase; color:var(--purple);
+  margin-bottom:8px; flex:0 0 auto;
+}
+.eyebrow .num{ color:var(--cyan); font-family:'JetBrains Mono', monospace; }
+.slide h2{
+  font-size: clamp(22px, 2.8vw, 34px);
+  font-weight:600; margin-bottom:4px; flex:0 0 auto;
+  background:linear-gradient(90deg, #FFFFFF 30%, var(--cyan) 100%);
+  -webkit-background-clip:text; background-clip:text; color:transparent;
+}
+.slide .sub{ color:var(--muted); font-size:14px; margin-bottom:16px; max-width:640px; flex:0 0 auto; }
+.slide .body{ flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
+
+.card{
+  background: linear-gradient(180deg, var(--card), var(--card-2));
+  border:1px solid var(--line); border-radius:14px; padding:18px; position:relative;
+}
+.card.glow{ border-color:var(--line-cyan); box-shadow: 0 0 0 1px rgba(0,240,255,0.05), 0 20px 60px -20px rgba(0,240,255,0.25); }
+
+.reveal-row{ opacity:0; transform:translateY(8px); transition:opacity .4s var(--ease), transform .4s var(--ease); }
+.reveal-row.shown{ opacity:1; transform:translateY(0); }
+
+/* ================= MODULE 1 : HOOK ================= */
+.hook-grid{ flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; }
+.video-frame{
+  width:100%; max-width:720px; aspect-ratio:16/9;
+  border-radius:16px; position:relative;
+  background:
+    radial-gradient(circle at 30% 20%, rgba(112,0,255,0.35), transparent 60%),
+    radial-gradient(circle at 75% 80%, rgba(0,240,255,0.25), transparent 55%),
+    #060810;
+  border:1px solid var(--line-cyan);
+  box-shadow: 0 0 0 1px rgba(0,240,255,0.06), 0 30px 80px -20px rgba(112,0,255,0.45), inset 0 0 60px rgba(0,240,255,0.05);
+  overflow:hidden; display:flex; align-items:center; justify-content:center;
+}
+.video-frame video{ width:100%; height:100%; object-fit:cover; display:block; }
+.video-frame .placeholder-icon{ display:flex; flex-direction:column; align-items:center; gap:12px; color:var(--muted); }
+.play-btn{
+  width:58px; height:58px; border-radius:50%;
+  background:rgba(0,240,255,0.08); border:1px solid var(--cyan);
+  display:flex; align-items:center; justify-content:center;
+  box-shadow:0 0 30px rgba(0,240,255,0.35);
+}
+.play-btn svg{ margin-left:3px; }
+.video-frame .hint{ font-size:11px; letter-spacing:0.08em; color:var(--muted-2); text-transform:uppercase; }
+.stat-badge{
+  display:flex; align-items:center; gap:14px; padding:12px 22px; border-radius:14px;
+  background:rgba(10,13,20,0.7); border:1px solid var(--line-cyan); backdrop-filter: blur(6px);
+  font-family:'JetBrains Mono', monospace; font-size:14px;
+}
+.stat-badge .from{ color:var(--red); }
+.stat-badge .arrow{ color:var(--muted); }
+.stat-badge .to{ color:var(--green); font-weight:600; }
+.hook-caption{ text-align:center; color:var(--muted); font-size:13px; max-width:520px; }
+
+/* ================= MODULE 2 : MATH ================= */
+.body.math-layout{ display:grid; grid-template-columns: 0.85fr 1.15fr; gap:24px; flex:1 1 auto; min-height:0; align-items:center; }
+.pixel-grid-wrap{ display:flex; flex-direction:column; gap:10px; align-items:center; justify-content:center; }
+.pixel-grid{
+  display:grid; grid-template-columns: repeat(24, 1fr); gap:2px; width:100%; max-width:340px; aspect-ratio: 16/9;
+  padding:8px; background:#05070c; border-radius:10px; border:1px solid var(--line);
+}
+.pixel{ border-radius:1px; background:#1c2436; }
+.pixel.lit-r{ background:#FF3B5C; } .pixel.lit-g{ background:#2CFF9C; } .pixel.lit-b{ background:#2C9CFF; }
+.channel-row{ display:flex; gap:6px; width:100%; max-width:340px; }
+.channel-chip{ flex:1; text-align:center; padding:6px; border-radius:8px; font-family:'JetBrains Mono', monospace; font-size:11px; font-weight:600; border:1px solid var(--line); }
+.channel-chip.r{ color:#FF3B5C; border-color: rgba(255,59,92,0.35); background:rgba(255,59,92,0.06); }
+.channel-chip.g{ color:#2CFF9C; border-color: rgba(44,255,156,0.35); background:rgba(44,255,156,0.06); }
+.channel-chip.b{ color:#2C9CFF; border-color: rgba(44,156,255,0.35); background:rgba(44,156,255,0.06); }
+
+.calc-stack{ display:flex; flex-direction:column; gap:8px; justify-content:center; flex:1; }
+.calc-line{
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:11px 14px; border-radius:10px; border:1px solid var(--line); background:rgba(255,255,255,0.02);
+  font-family:'JetBrains Mono', monospace; font-size:12.5px;
+}
+.calc-line .label{ color:var(--muted); }
+.calc-line .val{ color:var(--text); font-weight:600; }
+.calc-line .val.hl{ color:var(--cyan); }
+.ticker{
+  margin-top:6px; border-radius:12px; padding:14px 18px;
+  background: linear-gradient(120deg, rgba(112,0,255,0.16), rgba(0,240,255,0.10));
+  border:1px solid var(--line-cyan);
+  display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:8px;
+}
+.ticker .t-label{ font-size:11px; letter-spacing:0.14em; text-transform:uppercase; color:var(--muted); }
+.ticker .t-value{ font-family:'JetBrains Mono', monospace; font-size:28px; font-weight:600; color:var(--cyan); text-shadow:0 0 24px rgba(0,240,255,0.5); }
+
+/* ================= TRICK 1 : CHROMA ================= */
+.chroma-body{ flex:1; display:flex; flex-direction:column; gap:14px; justify-content:center; }
+.chroma-scene{
+  position:relative; border-radius:14px; overflow:hidden; border:1px solid var(--line);
+  aspect-ratio: 20/8; isolation:isolate; background:#0a0a0a;
+}
+.chroma-luma, .chroma-color{ position:absolute; inset:0; }
+.chroma-luma{
+  background:
+    radial-gradient(circle at 25% 70%, #cfcfcf 0%, #9a9a9a 18%, transparent 40%),
+    radial-gradient(circle at 78% 30%, #e8e8e8 0%, #b7b7b7 10%, transparent 32%),
+    linear-gradient(180deg, #6c6c6c 0%, #3a3a3a 55%, #1c1c1c 100%);
+  filter:contrast(1.1);
+}
+.chroma-color-full, .chroma-color-reduced{ position:absolute; inset:0; mix-blend-mode:color; }
+.chroma-color-full{
+  background:
+    radial-gradient(circle at 25% 70%, #ffcf7a 0%, #ff8a3d 18%, transparent 42%),
+    radial-gradient(circle at 78% 30%, #fff4b0 0%, #ffd23b 12%, transparent 34%),
+    linear-gradient(180deg, #3fa7ff 0%, #1e5fbf 55%, #0c2c66 100%);
+  clip-path: inset(0 calc(100% - var(--split, 50%)) 0 0);
+}
+.chroma-color-reduced{
+  background:
+    radial-gradient(circle at 25% 70%, #ffcf7a 0%, #ff8a3d 18%, transparent 42%),
+    radial-gradient(circle at 78% 30%, #fff4b0 0%, #ffd23b 12%, transparent 34%),
+    linear-gradient(180deg, #3fa7ff 0%, #1e5fbf 55%, #0c2c66 100%);
+  filter: blur(16px) saturate(0.85);
+  clip-path: inset(0 0 0 var(--split, 50%));
+}
+.split-handle{
+  position:absolute; top:0; bottom:0; left:var(--split, 50%); width:2px; background:var(--cyan);
+  box-shadow:0 0 12px var(--cyan); z-index:2;
+}
+.split-handle::after{
+  content:'⇔'; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  width:28px; height:28px; border-radius:50%; background:var(--cyan); color:#00131A;
+  display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:700;
+}
+.compare-label{
+  position:absolute; top:9px; z-index:2; font-family:'JetBrains Mono', monospace; font-size:10.5px;
+  background:rgba(5,7,12,0.65); padding:4px 9px; border-radius:20px; letter-spacing:0.05em;
+}
+.compare-label.left{ left:9px; } .compare-label.right{ right:9px; }
+.range-input{ width:100%; accent-color: var(--cyan); }
+.chroma-note{ font-size:12.5px; color:var(--muted); margin:0; }
+
+/* ================= TRICK 2 : SPATIAL ================= */
+.spatial-body{ flex:1; display:flex; flex-direction:column; gap:12px; justify-content:center; }
+.codec-toggle-row{ display:flex; gap:10px; }
+.toggle-btn{
+  font-family:'JetBrains Mono', monospace; font-size:12px; padding:8px 16px; border-radius:20px;
+  background:rgba(255,255,255,0.03); border:1px solid var(--line); color:var(--muted);
+  transition: all .25s ease;
+}
+.toggle-btn.active{ background:rgba(0,240,255,0.1); border-color:var(--line-cyan); color:var(--cyan); }
+
+.newsroom-illus{
+  position:relative; border-radius:14px; overflow:hidden; border:1px solid var(--line);
+  aspect-ratio: 20/8.6; background:#0a1b30;
+}
+.nr-bg{ position:absolute; inset:0 0 32% 0; background: linear-gradient(180deg, #1c5fb0 0%, #0b2c58 100%); }
+.nr-desk{ position:absolute; left:0; right:0; bottom:0; height:32%; background:linear-gradient(180deg,#1a1f2b,#0c0f16); }
+.nr-figure{
+  position:absolute; left:50%; bottom:24%; transform:translateX(-50%);
+  width:70px; display:flex; flex-direction:column; align-items:center;
+}
+.nr-figure .head{ width:30px; height:30px; border-radius:50%; background:#e0a878; margin-bottom:2px; }
+.nr-figure .body{ width:64px; height:46px; border-radius:14px 14px 4px 4px; background:#3a4a63; }
+.nr-grid-bg{
+  position:absolute; inset:0 0 32% 0;
+  background-image: linear-gradient(rgba(0,240,255,0.28) 1px, transparent 1px), linear-gradient(90deg, rgba(0,240,255,0.28) 1px, transparent 1px);
+  background-size: 5.5% 16.6%;
+  opacity:0; transition:opacity .35s ease;
+}
+.nr-grid-bg.show{ opacity:1; }
+.nr-grid-figure{
+  position:absolute; left:calc(50% - 32px); bottom:24%; width:64px; height:76px;
+  background-image: linear-gradient(rgba(255,180,84,0.6) 1px, transparent 1px), linear-gradient(90deg, rgba(255,180,84,0.6) 1px, transparent 1px);
+  background-size: 16px 12.5px;
+}
+.nr-label{
+  position:absolute; z-index:3; font-family:'JetBrains Mono', monospace; font-size:10.5px;
+  background:rgba(5,7,12,0.7); padding:4px 9px; border-radius:20px; letter-spacing:0.03em;
+  opacity:0; transition:opacity .35s ease;
+}
+.nr-label.show{ opacity:1; }
+.nr-label.raw-count{ top:10px; left:10px; color:var(--cyan); }
+.nr-label.codec-cmd{ top:10px; left:10px; color:var(--green); border:1px solid rgba(61,255,176,0.4); font-size:12px; padding:6px 12px; }
+.nr-label.figure-tag{ bottom:9px; right:9px; color:#ffb454; }
+.spatial-note{ font-size:12.5px; color:var(--muted); margin:0; }
+
+/* ================= TRICK 3 : FRAMES ================= */
+.frames-body{ flex:1; display:flex; flex-direction:column; gap:12px; justify-content:center; }
+.frame-timeline{ display:flex; gap:10px; }
+.frame-block{
+  flex:1; border-radius:12px; padding:12px; text-align:center; border:1px solid var(--line);
+  background:rgba(255,255,255,0.02); transition: all .25s ease;
+}
+.frame-block .fb-letter{ font-family:'Space Grotesk',sans-serif; font-size:22px; font-weight:700; }
+.frame-block .fb-name{ font-size:10.5px; color:var(--muted); letter-spacing:0.06em; text-transform:uppercase; margin-top:2px; }
+.frame-block.i{ border-color: rgba(0,240,255,0.35); } .frame-block.i .fb-letter{ color:var(--r-frame); }
+.frame-block.p{ border-color: rgba(112,0,255,0.4); } .frame-block.p .fb-letter{ color:var(--p-frame); }
+.frame-block.b{ border-color: rgba(255,92,122,0.4); } .frame-block.b .fb-letter{ color:var(--b-frame); }
+.frame-block.active-frame{ transform:translateY(-3px); box-shadow:0 10px 24px -10px rgba(0,240,255,0.4); }
+.frame-mini-grid{ display:grid; grid-template-columns:repeat(8,1fr); gap:2px; margin-top:8px; }
+.frame-mini-grid .mc{ aspect-ratio:1; border-radius:1px; background:rgba(255,255,255,0.05); }
+
+.frame-detail{ display:grid; grid-template-columns: 1fr 1.3fr; gap:14px; align-items:center; }
+.frame-desc{ font-size:12.5px; color:var(--muted); line-height:1.5; }
+.anchor-scene{
+  position:relative; border-radius:12px; overflow:hidden; border:1px solid var(--line);
+  aspect-ratio: 16/8; background: linear-gradient(180deg, #101a2c 0%, #0a1220 100%);
+}
+.frozen-zone{ position:absolute; inset:0; border: 2px dashed rgba(124,138,165,0.35); margin:10px; border-radius:8px; }
+.frozen-zone span{ position:absolute; top:6px; left:6px; font-family:'JetBrains Mono', monospace; font-size:10px; color:var(--muted); background:rgba(5,7,12,0.6); padding:3px 8px; border-radius:20px; }
+.active-zone{
+  position:absolute; left:38%; top:26%; width:24%; height:46%;
+  border:2px solid var(--cyan); border-radius:8px; box-shadow:0 0 20px rgba(0,240,255,0.5);
+  animation: pulseBox 1.8s ease-in-out infinite;
+}
+.active-zone span{ position:absolute; top:-24px; left:0; font-family:'JetBrains Mono', monospace; font-size:10px; color:var(--cyan); background:rgba(5,7,12,0.7); padding:3px 8px; border-radius:20px; white-space:nowrap; }
+@keyframes pulseBox{ 0%,100%{ box-shadow:0 0 12px rgba(0,240,255,0.35);} 50%{ box-shadow:0 0 26px rgba(0,240,255,0.7);} }
+
+/* ================= TRICK 4 : MOTION VECTORS ================= */
+.mv-body{ flex:1; display:flex; flex-direction:column; justify-content:center; gap:16px; }
+.motion-vec-box{
+  position:relative; border-radius:14px; overflow:hidden; border:1px solid var(--line);
+  aspect-ratio:20/8; background:#05070c;
+}
+.mv-object{
+  position:absolute; width:44px; height:44px; border-radius:8px;
+  background: linear-gradient(135deg, var(--purple), var(--cyan));
+  top:50%; left:14%; transform:translateY(-50%);
+  animation: mvSlide 3.2s ease-in-out infinite;
+  box-shadow:0 0 22px rgba(0,240,255,0.4);
+}
+@keyframes mvSlide{ 0%,100%{ left:14%; } 50%{ left:66%; } }
+.mv-arrow{
+  position:absolute; top:50%; left:16%; width:46%; height:2px;
+  background: repeating-linear-gradient(90deg, var(--cyan) 0 8px, transparent 8px 12px);
+  transform:translateY(-50%); opacity:0.8;
+}
+.mv-arrow::after{ content:''; position:absolute; right:-2px; top:-4px; border:6px solid transparent; border-left-color:var(--cyan); }
+
+/* ================= MODULE 5 : CODEC ================= */
+.codec-body{ flex:1; display:flex; flex-direction:column; justify-content:center; gap:16px; }
+.pipeline{ display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; min-height:78px; }
+.pipe-node{
+  flex:1; min-width:100px; text-align:center; padding:13px 8px; border-radius:12px; border:1px solid var(--line);
+  background:rgba(255,255,255,0.02); font-size:11px; color:var(--muted);
+  opacity:0; transform:translateY(8px); transition:opacity .4s var(--ease), transform .4s var(--ease);
+}
+.pipe-node.shown{ opacity:1; transform:translateY(0); }
+.pipe-node b{ display:block; color:var(--text); font-size:12.5px; margin-bottom:3px; font-family:'Space Grotesk',sans-serif; }
+.pipe-node.hl{ border-color:var(--line-cyan); background:rgba(0,240,255,0.06); }
+.pipe-node.hl b{ color:var(--cyan); }
+.pipe-arrow{ color:var(--muted-2); font-size:16px; opacity:0; transition:opacity .4s var(--ease); }
+.pipe-arrow.shown{ opacity:1; }
+
+.codec-cards{ display:grid; grid-template-columns:repeat(3, 1fr); gap:12px; opacity:0; transform:translateY(10px); transition:opacity .5s var(--ease), transform .5s var(--ease); }
+.codec-cards.shown{ opacity:1; transform:translateY(0); }
+.codec-card{ padding:14px; }
+.codec-card h4{ font-size:14.5px; margin-bottom:2px; }
+.codec-card .cc-sub{ font-size:10.5px; color:var(--muted); margin-bottom:10px; }
+.badge-row{ display:flex; gap:5px; flex-wrap:wrap; margin-bottom:10px; }
+.badge{ font-size:9.5px; padding:3px 7px; border-radius:20px; border:1px solid var(--line); color:var(--muted); font-family:'JetBrains Mono', monospace; }
+.meter{ height:5px; border-radius:6px; background:rgba(255,255,255,0.06); overflow:hidden; margin-top:5px; }
+.meter-fill{ height:100%; border-radius:6px; width:0%; transition:width 1.1s var(--ease); background:linear-gradient(90deg, var(--purple), var(--cyan)); }
+.meter-label{ display:flex; justify-content:space-between; font-size:9.5px; color:var(--muted); margin-top:6px; }
+
+/* ================= MODULE 6 : OUTRO ================= */
+.outro-wrap{ flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; text-align:center; }
+.efficiency-ring{ position:relative; width:200px; height:200px; }
+.efficiency-ring svg{ transform:rotate(-90deg); }
+.eff-track{ fill:none; stroke:rgba(255,255,255,0.06); stroke-width:13; }
+.eff-fill{ fill:none; stroke:url(#effGrad); stroke-width:13; stroke-linecap:round; stroke-dasharray:565; stroke-dashoffset:565; transition:stroke-dashoffset 1.6s var(--ease); }
+.eff-center{ position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+.eff-center .eff-num{ font-family:'JetBrains Mono', monospace; font-size:30px; font-weight:600; color:var(--cyan); }
+.eff-center .eff-sub{ font-size:10.5px; color:var(--muted); letter-spacing:0.06em; text-transform:uppercase; margin-top:2px; }
+.outro-closing{ color:var(--muted); font-size:14px; max-width:480px; }
+.outro-closing b{ color:var(--text); }
+
+@media (max-width:760px){
+  .math-layout{ grid-template-columns:1fr; }
+  .frame-detail{ grid-template-columns:1fr; }
+  .codec-cards{ grid-template-columns:1fr; }
+  .brand{ font-size:10px; }
+}
+</style>
+</head>
+<body>
+
+<div class="bg-grid"></div>
+<div class="brand"><span class="dot"></span> Sparrow On Tech</div>
+
+<div class="app-shell">
+  <div class="slide-viewport" id="viewport">
+
+    <!-- 0 : HOOK -->
+    <section class="slide" data-eyebrow-num="01" data-eyebrow-label="The Hook">
+      <div class="eyebrow"><span class="num">01</span> The Hook</div>
+      <h2>270 GB of raw footage. One gigabyte on YouTube.</h2>
+      <p class="sub">How does that even work? We're about to find out.</p>
+      <div class="body hook-grid">
+        <div class="video-frame" id="videoFrame">
+          <div class="placeholder-icon" id="videoPlaceholder" style="display:none;">
+            <div class="play-btn" id="playBtn">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M5 3.5V16.5L16 10L5 3.5Z" fill="#00F0FF"/></svg>
+            </div>
+            <div class="hint">Drop your hook video source in the &lt;video&gt; tag below</div>
+          </div>
+          <video id="hookVideo" autoplay muted loop playsinline style="display:block; width:100%; height:100%; object-fit:cover;">
+            <source src="intro.mp4" type="video/mp4">
+            <!-- <source src="your-hook-video.mp4" type="video/mp4"> -->
+          </video>
+        </div>
+        <div class="stat-badge">
+          <span class="from">Raw Size: 270 GB</span><span class="arrow">→</span><span class="to">Compressed: 1 GB</span>
+        </div>
+        <p class="hook-caption">A two-hour 4K shoot shouldn't fit on a phone. Yet it does — and the trick isn't magic, it's math.</p>
+      </div>
+    </section>
+
+    <!-- 1 : MATH -->
+    <section class="slide" data-eyebrow-num="02" data-eyebrow-label="The Math">
+      <div class="eyebrow"><span class="num">02</span> The Math</div>
+      <h2>Why raw video is 270 GB</h2>
+      <p class="sub">Every frame is just a grid of numbers. Let's count them.</p>
+      <div class="body math-layout">
+        <div class="pixel-grid-wrap">
+          <div class="pixel-grid" id="pixelGrid"></div>
+          <div class="channel-row">
+            <div class="channel-chip r">R — Red Byte</div>
+            <div class="channel-chip g">G — Green Byte</div>
+            <div class="channel-chip b">B — Blue Byte</div>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+          <div class="calc-stack">
+            <div class="calc-line reveal-row" data-row="resolution"><span class="label">Resolution</span><span class="val">1920 × 1080</span></div>
+            <div class="calc-line reveal-row" data-row="pixels"><span class="label">Total pixels</span><span class="val hl mono" id="pixelCount">0</span></div>
+            <div class="calc-line reveal-row" data-row="bpp"><span class="label">Bytes per pixel (RGB)</span><span class="val">3 Bytes</span></div>
+            <div class="calc-line reveal-row" data-row="framesize"><span class="label">Size per frame</span><span class="val hl mono" id="frameSize">0 MB</span></div>
+            <div class="calc-line reveal-row" data-row="fps"><span class="label">Frame rate</span><span class="val">24 fps</span></div>
+            <div class="calc-line reveal-row" data-row="persec"><span class="label">Data per second</span><span class="val hl mono" id="perSecond">0 MB/sec</span></div>
+          </div>
+          <div class="ticker reveal-row" data-row="ticker">
+            <span class="t-label">Total Uncompressed Size (2hr shoot)</span>
+            <span class="t-value mono" id="totalTicker">0 GB</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2 : TRICK 1 CHROMA -->
+    <section class="slide" data-eyebrow-num="03" data-eyebrow-label="Trick 1">
+      <div class="eyebrow"><span class="num">03</span> Trick 1</div>
+      <h2>The eye's blind spot</h2>
+      <p class="sub">Drag the divider. Structure stays sharp on both sides — only the color layer changes.</p>
+      <div class="body chroma-body">
+        <div class="chroma-scene" id="chromaWrap">
+          <div class="chroma-luma"></div>
+          <div class="chroma-color-full" id="chromaFull"></div>
+          <div class="chroma-color-reduced" id="chromaReduced"></div>
+          <div class="split-handle" id="chromaHandle"></div>
+          <div class="compare-label left mono">FULL COLOR</div>
+          <div class="compare-label right mono">CHROMA SUBSAMPLED</div>
+        </div>
+        <input type="range" min="0" max="100" value="50" class="range-input" id="chromaSlider">
+        <p class="chroma-note">The eye reads brightness (luma) far more sharply than color (chroma). Codecs keep luma at full detail and quietly soften the color plane — the image looks identical.</p>
+      </div>
+    </section>
+
+    <!-- 3 : TRICK 2 SPATIAL -->
+    <section class="slide" data-eyebrow-num="03" data-eyebrow-label="Trick 2">
+      <div class="eyebrow"><span class="num">03</span> Trick 2</div>
+      <h2>The lazy background</h2>
+      <p class="sub">A solid-color newsroom wall doesn't need a value for every pixel.</p>
+      <div class="body spatial-body">
+        <div class="codec-toggle-row">
+          <button class="toggle-btn active" id="rawModeBtn">Raw Mode</button>
+          <button class="toggle-btn" id="codecModeBtn">Codec Mode</button>
+        </div>
+        <div class="newsroom-illus">
+          <div class="nr-bg"></div>
+          <div class="nr-desk"></div>
+          <div class="nr-figure"><div class="head"></div><div class="body"></div></div>
+          <div class="nr-grid-bg show" id="nrGridBg"></div>
+          <div class="nr-grid-figure"></div>
+          <div class="nr-label raw-count show mono" id="nrRawLabel">8,000,000 individual pixel values</div>
+          <div class="nr-label codec-cmd mono" id="nrCodecLabel">Pixels 1 → 8,000,000 = Solid Blue</div>
+          <div class="nr-label figure-tag show mono">Anchor — still needs full detail</div>
+        </div>
+        <p class="spatial-note">One instruction replaces eight million redundant values. The anchor still gets real pixel data — only the static wall gets compressed away.</p>
+      </div>
+    </section>
+
+    <!-- 4 : TRICK 3 FRAMES -->
+    <section class="slide" data-eyebrow-num="04" data-eyebrow-label="Trick 3">
+      <div class="eyebrow"><span class="num">04</span> Trick 3</div>
+      <h2>Frames that remember</h2>
+      <p class="sub">Most frames only store what changed since the last one.</p>
+      <div class="body frames-body">
+        <div class="frame-timeline">
+          <div class="frame-block i active-frame" data-frame="i">
+            <div class="fb-letter">I</div><div class="fb-name">Key Frame</div>
+            <div class="frame-mini-grid" id="miniI"></div>
+          </div>
+          <div class="frame-block p" data-frame="p">
+            <div class="fb-letter">P</div><div class="fb-name">Predicted</div>
+            <div class="frame-mini-grid" id="miniP"></div>
+          </div>
+          <div class="frame-block b" data-frame="b">
+            <div class="fb-letter">B</div><div class="fb-name">Bi-Predicted</div>
+            <div class="frame-mini-grid" id="miniB"></div>
+          </div>
+        </div>
+        <div class="frame-detail">
+          <div class="frame-desc mono" id="frameDesc">Full image, stored completely — the anchor point every other frame refers back to.</div>
+          <div class="anchor-scene">
+            <div class="frozen-zone"><span>BACKGROUND — FROZEN / CACHED</span></div>
+            <div class="active-zone"><span>ANCHOR — ACTIVE UPDATE</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5 : TRICK 4 MOTION VECTORS -->
+    <section class="slide" data-eyebrow-num="04" data-eyebrow-label="Trick 4">
+      <div class="eyebrow"><span class="num">04</span> Trick 4</div>
+      <h2>Position, not pixels</h2>
+      <p class="sub">Instead of redrawing a moving object, the codec stores a direction.</p>
+      <div class="body mv-body">
+        <div class="motion-vec-box">
+          <div class="mv-arrow"></div>
+          <div class="mv-object"></div>
+        </div>
+        <p class="chroma-note">One command — "move 40px right, 12px down" — replaces a full redraw of the object on every frame it moves through.</p>
+      </div>
+    </section>
+
+    <!-- 6 : CODEC -->
+    <section class="slide" data-eyebrow-num="05" data-eyebrow-label="Codecs">
+      <div class="eyebrow"><span class="num">05</span> Codecs</div>
+      <h2>What's actually doing the compressing</h2>
+      <p class="sub">A codec is the rulebook — the encoder applies it, the decoder reverses it.</p>
+      <div class="body codec-body">
+        <div class="pipeline" id="pipeline">
+          <div class="pipe-node" data-node="0"><b>270 GB</b>Raw File</div>
+          <div class="pipe-arrow" data-arrow="0">→</div>
+          <div class="pipe-node hl" data-node="1"><b>Encoder</b>Applies the tricks</div>
+          <div class="pipe-arrow" data-arrow="1">→</div>
+          <div class="pipe-node" data-node="2"><b>1 GB</b>Compressed File</div>
+          <div class="pipe-arrow" data-arrow="2">→</div>
+          <div class="pipe-node hl" data-node="3"><b>Decoder</b>Reverses the tricks</div>
+          <div class="pipe-arrow" data-arrow="3">→</div>
+          <div class="pipe-node" data-node="4"><b>1080p</b>On your screen</div>
+        </div>
+        <div class="codec-cards" id="codecCards">
+          <div class="card codec-card">
+            <h4>H.264 <span class="mono" style="color:var(--muted); font-size:10.5px;">/ AVC</span></h4>
+            <div class="cc-sub">The universal standard since 2003</div>
+            <div class="badge-row"><span class="badge">Every device</span><span class="badge">Hardware decode</span></div>
+            <div class="meter-label"><span>Efficiency</span><span>Baseline</span></div>
+            <div class="meter"><div class="meter-fill" data-fill="45"></div></div>
+          </div>
+          <div class="card codec-card glow">
+            <h4>H.265 <span class="mono" style="color:var(--muted); font-size:10.5px;">/ HEVC</span></h4>
+            <div class="cc-sub">~50% smaller than H.264 at equal quality</div>
+            <div class="badge-row"><span class="badge">4K/8K ready</span><span class="badge">Licensing cost</span></div>
+            <div class="meter-label"><span>Efficiency</span><span>High</span></div>
+            <div class="meter"><div class="meter-fill" data-fill="72"></div></div>
+          </div>
+          <div class="card codec-card">
+            <h4>AV1</h4>
+            <div class="cc-sub">Royalty-free, built for streaming</div>
+            <div class="badge-row"><span class="badge">YouTube/Netflix</span><span class="badge">Slower to encode</span></div>
+            <div class="meter-label"><span>Efficiency</span><span>Highest</span></div>
+            <div class="meter"><div class="meter-fill" data-fill="90"></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7 : OUTRO -->
+    <section class="slide" data-eyebrow-num="06" data-eyebrow-label="Outro">
+      <div class="eyebrow"><span class="num">06</span> Outro</div>
+      <h2>99.6% of the data — gone, and nobody noticed</h2>
+      <p class="sub">That's the entire story of modern video. Four tricks, stacked.</p>
+      <div class="body outro-wrap">
+        <div class="efficiency-ring">
+          <svg width="200" height="200" viewBox="0 0 200 200">
+            <defs>
+              <linearGradient id="effGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#7000FF"/><stop offset="100%" stop-color="#00F0FF"/>
+              </linearGradient>
+            </defs>
+            <circle class="eff-track" cx="100" cy="100" r="90"></circle>
+            <circle class="eff-fill" id="effFill" cx="100" cy="100" r="90"></circle>
+          </svg>
+          <div class="eff-center"><div class="eff-num mono" id="effNum">0%</div><div class="eff-sub">Data Reduction</div></div>
+        </div>
+        <p class="outro-closing"><b>Chroma subsampling. Spatial compression. Frame prediction. Motion vectors.</b> Stack them together, and 270 GB becomes 1.</p>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<script>
+(function(){
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  const total = slides.length;
+  let current = 0;
+
+  /* ---------- reveal queues per slide index ---------- */
+  const mathRows = ['resolution','pixels','bpp','framesize','fps','persec'];
+  let mathRowIdx = 0, mathTickerShown = false;
+  const codecNodes = [0,1,2,3,4];
+  let codecNodeIdx = 0, codecCardsShown = false;
+
+  function resetSlideState(){
+    mathRowIdx = 0; mathTickerShown = false;
+    document.querySelectorAll('.reveal-row').forEach(r => r.classList.remove('shown'));
+    document.getElementById('pixelCount').textContent = '0';
+    document.getElementById('frameSize').textContent = '0 MB';
+    document.getElementById('perSecond').textContent = '0 MB/sec';
+    document.getElementById('totalTicker').textContent = '0 GB';
+    mod2Played = false;
+    pixelEls.forEach(p => p.classList.remove('lit-r','lit-g','lit-b'));
+
+    codecNodeIdx = 0; codecCardsShown = false;
+    document.querySelectorAll('.pipe-node').forEach(n => n.classList.remove('shown'));
+    document.querySelectorAll('.pipe-arrow').forEach(a => a.classList.remove('shown'));
+    document.getElementById('codecCards').classList.remove('shown');
+    document.querySelectorAll('.meter-fill').forEach(m => m.style.width = '0%');
+
+    mod6Played = false;
+    document.getElementById('effFill').style.strokeDashoffset = 565;
+    document.getElementById('effNum').textContent = '0%';
+  }
+
+  function slideHasMoreSteps(idx){
+    if(idx === 1) return mathRowIdx < mathRows.length || !mathTickerShown;
+    if(idx === 6) return codecNodeIdx < codecNodes.length;
+    return false;
+  }
+
+  function advanceSlideStep(idx){
+    if(idx === 1){
+      if(mathRowIdx < mathRows.length){
+        const key = mathRows[mathRowIdx];
+        const row = document.querySelector(`.reveal-row[data-row="${key}"]`);
+        row.classList.add('shown');
+        if(key === 'pixels') countUp(document.getElementById('pixelCount'), 2073600, '', 900, v => Math.round(v).toLocaleString());
+        if(key === 'framesize') countUp(document.getElementById('frameSize'), 6.2, ' MB', 900, v => v.toFixed(1));
+        if(key === 'persec') countUp(document.getElementById('perSecond'), 150, ' MB/sec', 900, v => Math.round(v));
+        mathRowIdx++;
+        return true;
+      }
+      if(!mathTickerShown){
+        mathTickerShown = true;
+        document.querySelector('.reveal-row[data-row="ticker"]').classList.add('shown');
+        countUp(document.getElementById('totalTicker'), 270, ' GB', 1400, v => Math.round(v));
+        return true;
+      }
+    }
+    if(idx === 6){
+      if(codecNodeIdx < codecNodes.length){
+        const n = codecNodeIdx;
+        document.querySelector(`.pipe-node[data-node="${n}"]`).classList.add('shown');
+        if(n > 0) document.querySelector(`.pipe-arrow[data-arrow="${n-1}"]`).classList.add('shown');
+        codecNodeIdx++;
+        if(codecNodeIdx === codecNodes.length){
+          setTimeout(playCodecCards, 400);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function render(){
+    slides.forEach((s, i) => {
+      s.classList.toggle('active', i === current);
+      s.classList.toggle('exit-left', i < current);
+    });
+    runEnterAnimation(current);
+  }
+
+  function goTo(i){
+    current = i;
+    render();
+  }
+
+  function restart(){
+    resetSlideState();
+    setCodecMode(false);
+    chromaSlider.value = 50;
+    chromaSlider.dispatchEvent(new Event('input'));
+    frameBlocks.forEach(x => x.classList.remove('active-frame'));
+    frameBlocks[0].classList.add('active-frame');
+    frameDesc.textContent = FRAME_TEXT.i;
+    current = 0;
+    render();
+  }
+
+  function advance(){
+    if(advanceSlideStep(current)){ return; }
+    if(current >= total - 1){ restart(); return; }
+    goTo(current + 1);
+  }
+
+  document.addEventListener('click', advance);
+
+  /* ---------- MODULE 1: video play button ---------- */
+  const playBtn = document.getElementById('playBtn');
+  const videoPlaceholder = document.getElementById('videoPlaceholder');
+  const hookVideo = document.getElementById('hookVideo');
+  playBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if(hookVideo.querySelector('source')){
+      videoPlaceholder.style.display = 'none';
+      hookVideo.style.display = 'block';
+      hookVideo.play();
+    }
+  });
+  hookVideo.addEventListener('click', e => e.stopPropagation());
+
+  /* ---------- MODULE 2: pixel grid + counters ---------- */
+  const pixelGrid = document.getElementById('pixelGrid');
+  const GRID_CELLS = 24 * 9;
+  for(let i=0;i<GRID_CELLS;i++){
+    const p = document.createElement('div');
+    p.className = 'pixel';
+    pixelGrid.appendChild(p);
+  }
+  const pixelEls = Array.from(pixelGrid.children);
+  let mod2Played = false;
+
+  function countUp(el, target, suffix, duration, formatter){
+    const start = performance.now();
+    function step(now){
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const val = target * eased;
+      el.textContent = (formatter ? formatter(val) : Math.round(val)) + (suffix || '');
+      if(t < 1) requestAnimationFrame(step);
+      else el.textContent = (formatter ? formatter(target) : target) + (suffix || '');
+    }
+    requestAnimationFrame(step);
+  }
+
+  function playModule2(){
+    if(mod2Played) return;
+    mod2Played = true;
+    pixelEls.forEach((p, i) => {
+      setTimeout(() => {
+        const c = i % 3;
+        p.classList.add(c===0 ? 'lit-r' : c===1 ? 'lit-g' : 'lit-b');
+      }, i * 4);
+    });
+  }
+
+  /* ---------- TRICK 1: chroma slider ---------- */
+  const chromaSlider = document.getElementById('chromaSlider');
+  const chromaReduced = document.getElementById('chromaReduced');
+  const chromaHandle = document.getElementById('chromaHandle');
+  chromaSlider.addEventListener('input', () => {
+    const v = chromaSlider.value + '%';
+    chromaReduced.style.setProperty('--split', v);
+    chromaHandle.style.setProperty('--split', v);
+  });
+  chromaSlider.addEventListener('click', e => e.stopPropagation());
+  chromaSlider.addEventListener('mousedown', e => e.stopPropagation());
+  chromaSlider.addEventListener('touchstart', e => e.stopPropagation());
+
+  /* ---------- TRICK 2: raw / codec toggle ---------- */
+  const rawModeBtn = document.getElementById('rawModeBtn');
+  const codecModeBtn = document.getElementById('codecModeBtn');
+  const nrGridBg = document.getElementById('nrGridBg');
+  const nrRawLabel = document.getElementById('nrRawLabel');
+  const nrCodecLabel = document.getElementById('nrCodecLabel');
+  function setCodecMode(isCodec){
+    rawModeBtn.classList.toggle('active', !isCodec);
+    codecModeBtn.classList.toggle('active', isCodec);
+    nrGridBg.classList.toggle('show', !isCodec);
+    nrRawLabel.classList.toggle('show', !isCodec);
+    nrCodecLabel.classList.toggle('show', isCodec);
+  }
+  rawModeBtn.addEventListener('click', (e) => { e.stopPropagation(); setCodecMode(false); });
+  codecModeBtn.addEventListener('click', (e) => { e.stopPropagation(); setCodecMode(true); });
+
+  /* ---------- TRICK 3: frame types ---------- */
+  const frameBlocks = Array.from(document.querySelectorAll('.frame-block'));
+  const frameDesc = document.getElementById('frameDesc');
+  const FRAME_TEXT = {
+    i: 'Full image, stored completely — the anchor point every other frame refers back to.',
+    p: 'Stores only the difference from the previous frame — moving lips, blinking eyes, a shifting hand.',
+    b: 'Looks both backward and forward, borrowing from frames on either side to squeeze out the last redundant bytes.'
+  };
+  function buildMiniGrid(id, litCount){
+    const el = document.getElementById(id);
+    for(let i=0;i<24;i++){
+      const c = document.createElement('div');
+      c.className = 'mc';
+      if(i < litCount) c.style.background = i % 3 === 0 ? 'rgba(0,240,255,.55)' : i % 3 === 1 ? 'rgba(112,0,255,.5)' : 'rgba(255,92,122,.5)';
+      el.appendChild(c);
+    }
+  }
+  buildMiniGrid('miniI', 24);
+  buildMiniGrid('miniP', 6);
+  buildMiniGrid('miniB', 3);
+  frameBlocks.forEach(fb => {
+    fb.addEventListener('click', (e) => {
+      e.stopPropagation();
+      frameBlocks.forEach(x => x.classList.remove('active-frame'));
+      fb.classList.add('active-frame');
+      frameDesc.textContent = FRAME_TEXT[fb.dataset.frame];
+    });
+  });
+
+  /* ---------- MODULE 6: codec cards ---------- */
+  function playCodecCards(){
+    if(codecCardsShown) return;
+    codecCardsShown = true;
+    document.getElementById('codecCards').classList.add('shown');
+    document.querySelectorAll('.meter-fill').forEach(m => {
+      setTimeout(() => { m.style.width = m.dataset.fill + '%'; }, 150);
+    });
+  }
+
+  /* ---------- MODULE 7: efficiency ring ---------- */
+  let mod6Played = false;
+  function playOutro(){
+    if(mod6Played) return;
+    mod6Played = true;
+    const fill = document.getElementById('effFill');
+    const num = document.getElementById('effNum');
+    const target = 99.6;
+    const circumference = 565;
+    setTimeout(() => { fill.style.strokeDashoffset = circumference - (circumference * target/100); }, 150);
+    countUp(num, target, '%', 1800, v => v.toFixed(1));
+  }
+
+  function runEnterAnimation(index){
+    if(index === 1) playModule2();
+    if(index === 7) playOutro();
+  }
+
+  /* init */
+  chromaSlider.dispatchEvent(new Event('input'));
+  setCodecMode(false);
+  render();
+})();
+</script>
+</body>
+</html>
